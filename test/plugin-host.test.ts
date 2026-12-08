@@ -85,4 +85,30 @@ describe('plugin video host', () => {
       .rejects.toThrow('HOST_PERMISSION_DENIED: host.app.activate');
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it('normalizes non-Error rejections from plugin connection into Error instances', async () => {
+    const failingConnectHost = createPluginHost(async () => {
+      throw { code: 'HOST_UNAVAILABLE', message: '宿主连接失败' };
+    });
+    await expect(failingConnectHost.initialize(() => undefined)).rejects.toBeInstanceOf(Error);
+    await expect(failingConnectHost.initialize(() => undefined)).rejects.toThrow('宿主连接失败');
+
+    const host = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call: async () => {
+        throw { code: 'VIDEO_SERVICE_PAGE_STRUCTURE_CHANGED', message: 'URL 中未找到 video id' };
+      },
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+
+    await host.initialize(() => undefined);
+    await expect(host.request('video.douyin.extract', { url: 'https://www.douyin.com/user/xxx' }))
+      .rejects.toBeInstanceOf(Error);
+    await expect(host.request('video.douyin.extract', { url: 'https://www.douyin.com/user/xxx' }))
+      .rejects.toThrow('URL 中未找到 video id');
+    await expect(host.copyText('abc')).rejects.toBeInstanceOf(Error);
+    await expect(host.openExternal('https://example.com')).rejects.toBeInstanceOf(Error);
+    await expect(host.sendToAria2(['https://example.com/video.mp4'])).rejects.toBeInstanceOf(Error);
+  });
 });

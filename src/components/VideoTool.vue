@@ -9,6 +9,7 @@ import type {
   YoutubeResult
 } from '../frontend/host';
 import { extractDouyin } from '../frontend/douyinExtraction';
+import { readableError } from '../frontend/errors';
 import {
   extractVideoLinks,
   platformName,
@@ -218,11 +219,6 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
   feedbackTimer = setTimeout(() => {
     feedback.value = null;
   }, 4000);
-}
-
-function readableError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || '未知错误');
 }
 </script>
 

@@ -5,6 +5,7 @@ import type {
   VideoServiceMethod
 } from './host';
 import { buildDownloadActivation } from './downloadActivation';
+import { normalizeHostError } from './errors';
 
 const APP_ID = 'com.attson.video';
 const ARIA2_APP_ID = 'com.attson.aria2';
@@ -46,8 +47,8 @@ export function createPluginHost(connect: ConnectPlugin): VideoHost {
       removeThemeListener?.();
       connection?.close();
       removeThemeListener = null;
-      connection = await connect(APP_ID);
-      const handshake = await connection.handshake();
+      connection = await runPluginCall(() => connect(APP_ID));
+      const handshake = await runPluginCall(() => connection!.handshake());
       const missing = REQUIRED_CAPABILITIES.find(
         (capability) => !handshake.capabilities.includes(capability)
       );
@@ -61,22 +62,22 @@ export function createPluginHost(connect: ConnectPlugin): VideoHost {
       return handshake.theme;
     },
     async request<T>(method: VideoServiceMethod, params: Record<string, unknown>): Promise<T> {
-      return await requireConnection().call('host.video.extract', { method, params }) as T;
+      return await runPluginCall(() => requireConnection().call('host.video.extract', { method, params })) as T;
     },
     async copyText(text) {
-      const result = asRecord(await requireConnection().call('host.clipboard.writeText', { text }));
+      const result = asRecord(await runPluginCall(() => requireConnection().call('host.clipboard.writeText', { text })));
       if (result.copied !== true) throw invalidResponse();
     },
     async openExternal(url) {
-      const result = asRecord(await requireConnection().call('host.external.open', { url }));
+      const result = asRecord(await runPluginCall(() => requireConnection().call('host.external.open', { url })));
       if (result.opened !== true) throw invalidResponse();
     },
     async sendToAria2(urls): Promise<ActivationResult> {
       const payload = buildDownloadActivation(urls);
-      const result = asRecord(await requireConnection().call('host.app.activate', {
+      const result = asRecord(await runPluginCall(() => requireConnection().call('host.app.activate', {
         appId: ARIA2_APP_ID,
         payload
-      }));
+      })));
       if (result.accepted !== true || typeof result.activationId !== 'string') {
         throw invalidResponse();
       }
@@ -89,6 +90,14 @@ export function createPluginHost(connect: ConnectPlugin): VideoHost {
       connection = null;
     }
   };
+}
+
+async function runPluginCall<T>(action: () => Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    throw normalizeHostError(error);
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

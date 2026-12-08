@@ -50,4 +50,39 @@ describe('standalone video host', () => {
       .rejects.toThrow('VIDEO_ARIA2_HOST_REQUIRED');
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it('normalizes structured Tauri command and desktop errors into Error instances', async () => {
+    const structuredError = {
+      code: 'VIDEO_SERVICE_PAGE_STRUCTURE_CHANGED',
+      message: 'URL 中未找到 video id',
+      retryable: false
+    };
+    const host = createStandaloneHost({
+      invoke: vi.fn(async () => {
+        throw structuredError;
+      }),
+      storage: { getItem: () => null },
+      copyText: vi.fn(async () => {
+        throw '剪贴板写入失败';
+      }),
+      openExternal: vi.fn(async () => {
+        throw '打开链接失败：权限不足';
+      })
+    });
+
+    await expect(host.initialize(() => undefined))
+      .rejects.toMatchObject({ message: 'URL 中未找到 video id' });
+    await expect(host.initialize(() => undefined)).rejects.toBeInstanceOf(Error);
+
+    await expect(host.request('video.douyin.extract', { url: 'https://www.douyin.com/user/xxx' }))
+      .rejects.toBeInstanceOf(Error);
+    await expect(host.request('video.douyin.extract', { url: 'https://www.douyin.com/user/xxx' }))
+      .rejects.toThrow('URL 中未找到 video id');
+
+    await expect(host.copyText('abc')).rejects.toBeInstanceOf(Error);
+    await expect(host.copyText('abc')).rejects.toThrow('剪贴板写入失败');
+
+    await expect(host.openExternal('https://example.com')).rejects.toBeInstanceOf(Error);
+    await expect(host.openExternal('https://example.com')).rejects.toThrow('打开链接失败：权限不足');
+  });
 });
