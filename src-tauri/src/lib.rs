@@ -1,8 +1,17 @@
+mod webview;
+
 use std::{path::PathBuf, time::Duration};
 
 use atvideo_service::{ServiceSupervisor, ServiceSupervisorError, StandaloneService};
 use serde_json::Value;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
+use webview::{
+    policy::{WebviewError, WebviewExtractResult},
+    runtime::{
+        ExternalWebviewRuntime, WebviewExtractRequest, WebviewSessionOpenRequest,
+        WebviewSessionOpenResult,
+    },
+};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -22,6 +31,33 @@ async fn video_service_request(
     service.request(method, params).await
 }
 
+#[tauri::command]
+async fn webview_open_session(
+    app: AppHandle,
+    runtime: State<'_, ExternalWebviewRuntime>,
+    request: WebviewSessionOpenRequest,
+) -> Result<WebviewSessionOpenResult, WebviewError> {
+    runtime.open_session(&app, request).await
+}
+
+#[tauri::command]
+async fn webview_extract_media(
+    app: AppHandle,
+    runtime: State<'_, ExternalWebviewRuntime>,
+    request: WebviewExtractRequest,
+) -> Result<WebviewExtractResult, WebviewError> {
+    runtime.extract_media(&app, request).await
+}
+
+#[tauri::command]
+async fn webview_clear_session(
+    app: AppHandle,
+    runtime: State<'_, ExternalWebviewRuntime>,
+    partition: String,
+) -> Result<(), WebviewError> {
+    runtime.clear_session(&app, &partition).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -39,11 +75,16 @@ pub fn run() {
                 STARTUP_TIMEOUT,
             );
             app.manage(StandaloneService::new(supervisor));
+            let webview_sessions_dir = app.path().app_data_dir()?.join("webview-sessions");
+            app.manage(ExternalWebviewRuntime::new(webview_sessions_dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             connect_video_service,
             video_service_request,
+            webview_open_session,
+            webview_extract_media,
+            webview_clear_session,
             open_external_url
         ])
         .run(tauri::generate_context!())

@@ -1,3 +1,5 @@
+import type { ExternalWebviewHost } from './webview';
+
 export type ThemeName = 'dark' | 'light';
 
 export type VideoServiceMethod =
@@ -55,6 +57,7 @@ export interface ActivationResult {
 export interface VideoHost {
   readonly mode: 'standalone' | 'plugin';
   readonly canSendToAria2: boolean;
+  readonly webview?: ExternalWebviewHost;
   initialize(onTheme: (theme: ThemeName) => void): Promise<ThemeName>;
   request<T>(method: VideoServiceMethod, params: Record<string, unknown>): Promise<T>;
   copyText(text: string): Promise<void>;

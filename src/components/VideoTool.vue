@@ -8,7 +8,13 @@ import type {
   XhsResult,
   YoutubeResult
 } from '../frontend/host';
-import { extractDouyin } from '../frontend/douyinExtraction';
+import {
+  canUseDouyinWebview,
+  clearDouyinSession,
+  extractDouyin,
+  isDouyinAuthRequiredError,
+  openDouyinLoginSession
+} from '../frontend/douyinExtraction';
 import { readableError } from '../frontend/errors';
 import {
   extractVideoLinks,
@@ -37,6 +43,7 @@ interface Entry {
   status: 'pending' | 'ok' | 'fail';
   info?: MediaInfo;
   error?: string;
+  authRequired?: boolean;
 }
 
 const props = defineProps<{ host: VideoHost }>();
@@ -45,6 +52,7 @@ const youtubeProxy = ref('');
 const entries = ref<Entry[]>([]);
 const truncatedCount = ref(0);
 const feedback = ref<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
+const douyinAuthBusy = ref(false);
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 let runGeneration = 0;
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -62,6 +70,13 @@ onBeforeUnmount(() => {
 
 const hasInput = computed(() => raw.value.trim().length > 0);
 const hasYoutube = computed(() => entries.value.some((entry) => entry.platform === 'youtube'));
+const hasDouyin = computed(() => entries.value.some((entry) => entry.platform === 'douyin'));
+const canManageDouyinSession = computed(() => canUseDouyinWebview(props.host));
+const hasDouyinAuthFailure = computed(() =>
+  entries.value.some(
+    (entry) => entry.platform === 'douyin' && entry.status === 'fail' && entry.authRequired
+  )
+);
 const pendingCount = computed(() => entries.value.filter((entry) => entry.status === 'pending').length);
 const successCount = computed(() => entries.value.filter((entry) => entry.status === 'ok').length);
 const failureCount = computed(() => entries.value.filter((entry) => entry.status === 'fail').length);
@@ -101,6 +116,8 @@ async function resolveLink(generation: number, link: VideoLink) {
       updateEntry(link, { pageUrl });
       updateEntryForRun(generation, link, {
         status: 'ok',
+        error: undefined,
+        authRequired: false,
         info: {
           title: result.title,
           videoUrl: result.mp4Url,
@@ -158,8 +175,58 @@ async function resolveLink(generation: number, link: VideoLink) {
   } catch (error) {
     updateEntryForRun(generation, link, {
       status: 'fail',
-      error: readableError(error)
+      error: readableError(error),
+      authRequired: link.platform === 'douyin' && isDouyinAuthRequiredError(error)
     });
+  }
+}
+
+async function loginDouyinAndRetry() {
+  if (!canManageDouyinSession.value || douyinAuthBusy.value) return;
+  douyinAuthBusy.value = true;
+  const generation = runGeneration;
+  try {
+    const result = await openDouyinLoginSession(props.host);
+    if (generation !== runGeneration) return;
+    if (result.status === 'cancelled') {
+      showFeedback('info', '已取消登录抖音');
+      return;
+    }
+    const failedDouyinLinks: VideoLink[] = [];
+    for (const entry of entries.value) {
+      if (entry.platform === 'douyin' && entry.status === 'fail') {
+        const link: VideoLink = { platform: 'douyin', url: entry.sourceUrl };
+        updateEntryForRun(generation, link, {
+          status: 'pending',
+          error: undefined,
+          authRequired: false
+        });
+        failedDouyinLinks.push(link);
+      }
+    }
+    if (failedDouyinLinks.length > 0) {
+      showFeedback('success', '抖音登录态已更新，正在自动重试失败链接');
+      void resolveLinks(generation, failedDouyinLinks);
+    } else {
+      showFeedback('success', '抖音登录态已更新');
+    }
+  } catch (error) {
+    showFeedback('error', `打开抖音登录窗口失败：${readableError(error)}`);
+  } finally {
+    douyinAuthBusy.value = false;
+  }
+}
+
+async function clearDouyinLogin() {
+  if (!canManageDouyinSession.value || douyinAuthBusy.value) return;
+  douyinAuthBusy.value = true;
+  try {
+    await clearDouyinSession(props.host);
+    showFeedback('success', '已清除本地抖音登录态');
+  } catch (error) {
+    showFeedback('error', `清除抖音登录态失败：${readableError(error)}`);
+  } finally {
+    douyinAuthBusy.value = false;
   }
 }
 
@@ -265,14 +332,32 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
             成功 {{ successCount }} · 失败 {{ failureCount }} · 解析中 {{ pendingCount }}
           </p>
         </div>
-        <n-button
-          v-if="entries.length"
-          size="small"
-          secondary
-          :disabled="pendingCount > 0"
-          @click="copyText(entries.map((entry) => entry.pageUrl).join('\n'), '已复制全部页面')"
-        >
-          复制全部页面
+        <div class="actions">
+          <n-button
+            v-if="canManageDouyinSession && hasDouyin"
+            size="small"
+            secondary
+            :disabled="douyinAuthBusy"
+            @click="clearDouyinLogin"
+          >
+            清除抖音登录态
+          </n-button>
+          <n-button
+            v-if="entries.length"
+            size="small"
+            secondary
+            :disabled="pendingCount > 0"
+            @click="copyText(entries.map((entry) => entry.pageUrl).join('\n'), '已复制全部页面')"
+          >
+            复制全部页面
+          </n-button>
+        </div>
+      </div>
+
+      <div v-if="canManageDouyinSession && hasDouyinAuthFailure" class="auth-banner" role="region">
+        <span>抖音页面需要登录或验证后才能提取，完成登录后将自动重试失败链接</span>
+        <n-button size="small" type="primary" :loading="douyinAuthBusy" @click="loginDouyinAndRetry">
+          登录抖音
         </n-button>
       </div>
 
@@ -296,8 +381,17 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
             </div>
 
             <div v-if="entry.status === 'pending'" class="state-line">解析中</div>
-            <div v-else-if="entry.status === 'fail'" class="state-line error-text">
-              {{ entry.error }}
+            <div v-else-if="entry.status === 'fail'" class="state-line error-line">
+              <span class="error-text">{{ entry.error }}</span>
+              <n-button
+                v-if="entry.authRequired && canManageDouyinSession"
+                size="tiny"
+                type="primary"
+                :loading="douyinAuthBusy"
+                @click="loginDouyinAndRetry"
+              >
+                登录抖音
+              </n-button>
             </div>
             <div v-else-if="entry.info" class="media-block">
               <img v-if="entry.info.cover" :src="entry.info.cover" alt="" class="cover" />
@@ -455,9 +549,30 @@ h2 {
 }
 
 .result-section {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: var(--fs-xs);
+}
+
+.error-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .feedback {
@@ -484,6 +599,7 @@ h2 {
 
 .result-list {
   display: grid;
+  flex: 1;
   min-height: 0;
   gap: 8px;
   overflow: auto;

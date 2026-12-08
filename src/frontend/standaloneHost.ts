@@ -3,6 +3,13 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 import { normalizeHostError } from './errors';
 import type { ThemeName, VideoHost, VideoServiceMethod } from './host';
+import type {
+  WebviewExtractRequest,
+  WebviewExtractResult,
+  WebviewPartition,
+  WebviewSessionOpenRequest,
+  WebviewSessionOpenResult
+} from './webview';
 
 const STORAGE_KEY = 'atvideo.standalone.theme';
 
@@ -19,6 +26,21 @@ export function createStandaloneHost(
   return {
     mode: 'standalone',
     canSendToAria2: false,
+    webview: {
+      async openSession(request: WebviewSessionOpenRequest): Promise<WebviewSessionOpenResult> {
+        return await runHostCall(
+          () => dependencies.invoke('webview_open_session', { request })
+        ) as WebviewSessionOpenResult;
+      },
+      async extractMedia(request: WebviewExtractRequest): Promise<WebviewExtractResult> {
+        return await runHostCall(
+          () => dependencies.invoke('webview_extract_media', { request })
+        ) as WebviewExtractResult;
+      },
+      async clearSession(partition: WebviewPartition): Promise<void> {
+        await runHostCall(() => dependencies.invoke('webview_clear_session', { partition }));
+      }
+    },
     async initialize(onTheme) {
       await runHostCall(() => dependencies.invoke('connect_video_service'));
       const theme: ThemeName = dependencies.storage.getItem(STORAGE_KEY) === 'light'

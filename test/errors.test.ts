@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeHostError, readableError } from '../src/frontend/errors';
+import { getHostErrorCode, normalizeHostError, readableError } from '../src/frontend/errors';
 
 describe('errors', () => {
   it('extracts readable text from Error, strings, and structured error objects without [object Object]', () => {
@@ -41,5 +41,20 @@ describe('errors', () => {
     expect(fromEmptyObject).toBeInstanceOf(Error);
     expect(fromEmptyObject.message).toBe('');
     expect(readableError(fromEmptyObject, '自定义兜底')).toBe('自定义兜底');
+  });
+
+  it('preserves and reads structured error codes across normalized errors and raw payloads', () => {
+    const normalized = normalizeHostError({
+      code: 'VIDEO_SERVICE_PAGE_STRUCTURE_CHANGED',
+      message: '未在页面数据中找到视频 URL',
+      retryable: false
+    });
+    expect(getHostErrorCode(normalized)).toBe('VIDEO_SERVICE_PAGE_STRUCTURE_CHANGED');
+
+    const rpcError = Object.assign(new Error('invalid'), { code: 'VIDEO_SERVICE_INVALID_PARAMS' });
+    expect(getHostErrorCode(normalizeHostError(rpcError))).toBe('VIDEO_SERVICE_INVALID_PARAMS');
+    expect(getHostErrorCode({ code: 'WEBVIEW_HOST_NOT_ALLOWED' })).toBe('WEBVIEW_HOST_NOT_ALLOWED');
+    expect(getHostErrorCode(new Error('plain'))).toBeUndefined();
+    expect(getHostErrorCode(null)).toBeUndefined();
   });
 });

@@ -114,11 +114,14 @@ name = "atvideo"
 version = "0.1.0-alpha.0"
 dependencies = [
  "atvideo-service",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
+ "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

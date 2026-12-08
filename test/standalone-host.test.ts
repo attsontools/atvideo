@@ -85,4 +85,83 @@ describe('standalone video host', () => {
     await expect(host.openExternal('https://example.com')).rejects.toBeInstanceOf(Error);
     await expect(host.openExternal('https://example.com')).rejects.toThrow('打开链接失败：权限不足');
   });
+
+  it('exposes controlled external webview commands and normalizes webview errors', async () => {
+    const invoke = vi.fn(async (command: string, args?: unknown) => {
+      if (command === 'webview_open_session') {
+        expect(args).toEqual({
+          request: {
+            partition: 'douyin',
+            url: 'https://www.douyin.com/',
+            title: '登录抖音',
+            expectedCookies: ['sessionid']
+          }
+        });
+        return { status: 'authenticated' };
+      }
+      if (command === 'webview_extract_media') {
+        expect(args).toEqual({
+          request: {
+            partition: 'douyin',
+            url: 'https://www.douyin.com/video/7710637619499093258',
+            profile: 'douyin-video'
+          }
+        });
+        return {
+          status: 'ok',
+          title: '测试视频',
+          mediaUrl: 'https://v26-web.douyinvod.com/video.mp4'
+        };
+      }
+      if (command === 'webview_clear_session') {
+        expect(args).toEqual({ partition: 'douyin' });
+        return null;
+      }
+      throw { code: 'WEBVIEW_HOST_NOT_ALLOWED', message: '目标主机不在允许的白名单范围内' };
+    });
+
+    const host = createStandaloneHost({
+      invoke,
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    expect(host.webview).toBeDefined();
+    await expect(host.webview!.openSession({
+      partition: 'douyin',
+      url: 'https://www.douyin.com/',
+      title: '登录抖音',
+      expectedCookies: ['sessionid']
+    })).resolves.toEqual({ status: 'authenticated' });
+
+    await expect(host.webview!.extractMedia({
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/7710637619499093258',
+      profile: 'douyin-video'
+    })).resolves.toEqual({
+      status: 'ok',
+      title: '测试视频',
+      mediaUrl: 'https://v26-web.douyinvod.com/video.mp4'
+    });
+
+    await expect(host.webview!.clearSession('douyin')).resolves.toBeUndefined();
+
+    const failingHost = createStandaloneHost({
+      invoke: vi.fn(async () => {
+        throw { code: 'WEBVIEW_HOST_NOT_ALLOWED', message: '目标主机不在允许的白名单范围内' };
+      }),
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    await expect(failingHost.webview!.openSession({
+      partition: 'douyin',
+      url: 'https://example.com/'
+    })).rejects.toMatchObject({
+      message: '目标主机不在允许的白名单范围内',
+      code: 'WEBVIEW_HOST_NOT_ALLOWED'
+    });
+  });
 });
