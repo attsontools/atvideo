@@ -55,12 +55,12 @@ pub fn validate_partition(raw: &str) -> Result<WebviewPartition, WebviewError> {
         .ok_or_else(|| WebviewError::new("WEBVIEW_INVALID_PARTITION", "不支持的 WebView 会话分区"))
 }
 
-pub fn validate_entry_url(
-    partition: WebviewPartition,
-    raw_url: &str,
-) -> Result<Url, WebviewError> {
+pub fn validate_entry_url(partition: WebviewPartition, raw_url: &str) -> Result<Url, WebviewError> {
     if raw_url.len() > 8192 {
-        return Err(WebviewError::new("WEBVIEW_INVALID_URL", "目标链接长度超出限制"));
+        return Err(WebviewError::new(
+            "WEBVIEW_INVALID_URL",
+            "目标链接长度超出限制",
+        ));
     }
     let url = Url::parse(raw_url)
         .map_err(|_| WebviewError::new("WEBVIEW_INVALID_URL", "目标链接格式无效"))?;
@@ -147,7 +147,10 @@ pub fn validate_expected_cookies(names: &[String]) -> Result<Vec<String>, Webvie
 
 pub fn validate_media_url(raw_url: &str) -> Result<String, WebviewError> {
     if raw_url.len() > 8192 {
-        return Err(WebviewError::new("WEBVIEW_INVALID_MEDIA_URL", "视频地址超出长度限制"));
+        return Err(WebviewError::new(
+            "WEBVIEW_INVALID_MEDIA_URL",
+            "视频地址超出长度限制",
+        ));
     }
     let url = Url::parse(raw_url)
         .map_err(|_| WebviewError::new("WEBVIEW_INVALID_MEDIA_URL", "视频地址格式无效"))?;
@@ -236,7 +239,10 @@ mod tests {
 
     #[test]
     fn validates_partition_whitelist_and_rejects_traversal() {
-        assert_eq!(validate_partition("douyin").unwrap(), WebviewPartition::Douyin);
+        assert_eq!(
+            validate_partition("douyin").unwrap(),
+            WebviewPartition::Douyin
+        );
         assert!(validate_partition("../douyin").is_err());
         assert!(validate_partition("unknown").is_err());
         assert!(validate_partition("").is_err());
@@ -245,15 +251,17 @@ mod tests {
     #[test]
     fn validates_entry_url_against_scheme_credentials_ip_and_host_whitelist() {
         assert!(
-            validate_entry_url(WebviewPartition::Douyin, "https://www.douyin.com/video/123").is_ok()
+            validate_entry_url(WebviewPartition::Douyin, "https://www.douyin.com/video/123")
+                .is_ok()
         );
         assert!(validate_entry_url(WebviewPartition::Douyin, "https://www.douyin.com/").is_ok());
         assert!(validate_entry_url(WebviewPartition::Douyin, "http://www.douyin.com/").is_err());
         assert!(validate_entry_url(WebviewPartition::Douyin, "file:///etc/passwd").is_err());
-        assert!(
-            validate_entry_url(WebviewPartition::Douyin, "https://user:pass@www.douyin.com/")
-                .is_err()
-        );
+        assert!(validate_entry_url(
+            WebviewPartition::Douyin,
+            "https://user:pass@www.douyin.com/"
+        )
+        .is_err());
         assert!(validate_entry_url(WebviewPartition::Douyin, "https://127.0.0.1/").is_err());
         assert!(validate_entry_url(WebviewPartition::Douyin, "https://example.com/").is_err());
     }
@@ -268,7 +276,10 @@ mod tests {
         ];
         for raw in ok_urls {
             let url = Url::parse(raw).unwrap();
-            assert!(validate_navigation_url(WebviewPartition::Douyin, &url), "{raw}");
+            assert!(
+                validate_navigation_url(WebviewPartition::Douyin, &url),
+                "{raw}"
+            );
         }
         let blocked_urls = [
             "file:///etc/passwd",
@@ -280,7 +291,10 @@ mod tests {
         ];
         for raw in blocked_urls {
             let url = Url::parse(raw).unwrap();
-            assert!(!validate_navigation_url(WebviewPartition::Douyin, &url), "{raw}");
+            assert!(
+                !validate_navigation_url(WebviewPartition::Douyin, &url),
+                "{raw}"
+            );
         }
     }
 
@@ -302,8 +316,14 @@ mod tests {
     fn clamps_timeout_within_safe_bounds() {
         assert_eq!(clamp_timeout_ms(None), Duration::from_millis(20_000));
         assert_eq!(clamp_timeout_ms(Some(100)), Duration::from_millis(5_000));
-        assert_eq!(clamp_timeout_ms(Some(120_000)), Duration::from_millis(30_000));
-        assert_eq!(clamp_timeout_ms(Some(15_000)), Duration::from_millis(15_000));
+        assert_eq!(
+            clamp_timeout_ms(Some(120_000)),
+            Duration::from_millis(30_000)
+        );
+        assert_eq!(
+            clamp_timeout_ms(Some(15_000)),
+            Duration::from_millis(15_000)
+        );
     }
 
     #[test]

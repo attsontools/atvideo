@@ -4,6 +4,8 @@ import { NButton, NInput } from 'naive-ui';
 
 import type {
   BilibiliResult,
+  MediaAssetKind,
+  MediaDownloadItem,
   VideoHost,
   XhsResult,
   YoutubeResult
@@ -16,12 +18,19 @@ import {
   openDouyinLoginSession
 } from '../frontend/douyinExtraction';
 import { readableError } from '../frontend/errors';
+import { downloadMedia } from '../frontend/mediaDownload';
 import {
   extractVideoLinks,
   platformName,
   type VideoLink,
   type VideoPlatform
 } from '../frontend/videoLinks';
+import {
+  canUseInlinePreview,
+  createPreviewSessionController,
+  formatPreviewError,
+  PREVIEW_PLAYBACK_ERROR_MESSAGE
+} from '../frontend/videoPreview';
 
 interface MediaInfo {
   title: string;
@@ -35,6 +44,13 @@ interface MediaInfo {
   notes?: string;
 }
 
+interface DownloadedRecord {
+  slot: string;
+  kind: MediaAssetKind;
+  directory: string;
+  files: string[];
+}
+
 interface Entry {
   id: string;
   platform: VideoPlatform;
@@ -44,15 +60,22 @@ interface Entry {
   info?: MediaInfo;
   error?: string;
   authRequired?: boolean;
+  downloaded?: DownloadedRecord[];
+  previewOpen?: boolean;
+  previewLoading?: boolean;
+  previewStreamUrl?: string;
+  previewError?: string;
 }
 
 const props = defineProps<{ host: VideoHost }>();
+const previewController = createPreviewSessionController(props.host);
 const raw = ref('');
 const youtubeProxy = ref('');
 const entries = ref<Entry[]>([]);
 const truncatedCount = ref(0);
 const feedback = ref<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null);
 const douyinAuthBusy = ref(false);
+const downloadingKeys = ref<string[]>([]);
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 let runGeneration = 0;
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -66,6 +89,7 @@ onBeforeUnmount(() => {
   runGeneration += 1;
   clearTimeout(debounceTimer);
   clearTimeout(feedbackTimer);
+  void previewController.releaseAll();
 });
 
 const hasInput = computed(() => raw.value.trim().length > 0);
@@ -78,11 +102,13 @@ const hasDouyinAuthFailure = computed(() =>
   )
 );
 const pendingCount = computed(() => entries.value.filter((entry) => entry.status === 'pending').length);
+const isExtracting = computed(() => pendingCount.value > 0);
 const successCount = computed(() => entries.value.filter((entry) => entry.status === 'ok').length);
 const failureCount = computed(() => entries.value.filter((entry) => entry.status === 'fail').length);
 
 function extractNow() {
   clearTimeout(debounceTimer);
+  void previewController.releaseAll();
   const extracted = extractVideoLinks(raw.value);
   truncatedCount.value = extracted.truncatedCount;
   const generation = ++runGeneration;
@@ -135,7 +161,7 @@ async function resolveLink(generation: number, link: VideoLink) {
           cover: result.cover,
           videoUrl: result.videoUrl,
           imageUrls: result.imageUrls,
-          notes: result.noteType === 'video' ? undefined : '图文帖：可批量发送全部图片'
+          notes: result.noteType === 'video' ? undefined : '图文帖：可批量下载全部图片'
         }
       });
       return;
@@ -243,6 +269,7 @@ function updateEntryForRun(generation: number, link: VideoLink, patch: Partial<E
 
 function clearAll() {
   runGeneration += 1;
+  void previewController.releaseAll();
   raw.value = '';
   entries.value = [];
   truncatedCount.value = 0;
@@ -267,17 +294,163 @@ async function openPage(entry: Entry) {
   }
 }
 
-async function sendDownloads(urls: string[]) {
-  if (!props.host.canSendToAria2) {
-    showFeedback('info', '仅在 AT Tool 中可发送到 Aria2');
-    return;
+function isDownloading(actionKey: string): boolean {
+  return downloadingKeys.value.includes(actionKey);
+}
+
+function fileBasename(filePath: string): string {
+  const parts = filePath.split(/[/\\]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+function recordDownloaded(generation: number, entryId: string, record: DownloadedRecord) {
+  if (generation !== runGeneration) return;
+  const index = entries.value.findIndex((entry) => entry.id === entryId);
+  if (index < 0) return;
+  const current = entries.value[index];
+  const next = [
+    ...(current.downloaded ?? []).filter((item) => item.slot !== record.slot),
+    record
+  ];
+  entries.value[index] = { ...current, downloaded: next };
+}
+
+async function openDownloaded(path: string) {
+  if (!props.host.openLocalFile) return;
+  try {
+    await props.host.openLocalFile(path);
+  } catch (error) {
+    showFeedback('error', `打开文件失败：${readableError(error)}`);
+  }
+}
+
+async function revealDownloaded(path: string) {
+  if (!props.host.revealLocalFile) return;
+  try {
+    await props.host.revealLocalFile(path);
+  } catch (error) {
+    showFeedback('error', `打开文件管理器失败：${readableError(error)}`);
+  }
+}
+
+async function downloadAssets(
+  entryId: string,
+  slot: string,
+  kind: MediaAssetKind,
+  items: MediaDownloadItem[]
+) {
+  const actionKey = `${entryId}:${slot}`;
+  if (isDownloading(actionKey)) return;
+  const generation = runGeneration;
+  downloadingKeys.value = [...downloadingKeys.value, actionKey];
+  if (!props.host.canSendToAria2 && props.host.downloadLocal) {
+    showFeedback('info', '正在下载到下载目录…');
   }
   try {
-    await props.host.sendToAria2(urls);
-    showFeedback('success', `已发送 ${urls.length} 个链接到 Aria2`);
+    const result = await downloadMedia(props.host, items);
+    if (result.mode === 'aria2') {
+      showFeedback('success', `已发送 ${result.count} 个链接到 Aria2`);
+      return;
+    }
+    if (result.mode === 'local') {
+      recordDownloaded(generation, entryId, {
+        slot,
+        kind,
+        directory: result.directory,
+        files: result.files
+      });
+      if (result.files.length === 1) {
+        showFeedback('success', `已下载到下载目录：${fileBasename(result.files[0])}`);
+      } else {
+        showFeedback('success', `已下载 ${result.files.length} 个文件到下载目录（${result.directory}）`);
+      }
+      return;
+    }
+    showFeedback('info', `当前宿主暂不支持内置下载，已交给系统默认浏览器下载（${result.count} 个链接）`);
   } catch (error) {
-    showFeedback('error', `发送失败：${readableError(error)}`);
+    showFeedback('error', `下载失败：${readableError(error)}`);
+  } finally {
+    downloadingKeys.value = downloadingKeys.value.filter((key) => key !== actionKey);
   }
+}
+
+function canPreviewEntry(entry: Entry): boolean {
+  return canUseInlinePreview(props.host, entry.info?.videoUrl);
+}
+
+async function togglePreview(entryId: string) {
+  const index = entries.value.findIndex((entry) => entry.id === entryId);
+  if (index < 0) return;
+  const current = entries.value[index];
+  if (current.previewOpen || current.previewLoading) {
+    entries.value[index] = {
+      ...current,
+      previewOpen: false,
+      previewLoading: false,
+      previewStreamUrl: undefined,
+      previewError: undefined
+    };
+    void previewController.close(entryId);
+    return;
+  }
+
+  const videoUrl = current.info?.videoUrl;
+  if (!videoUrl) return;
+
+  entries.value[index] = {
+    ...current,
+    previewOpen: true,
+    previewLoading: true,
+    previewStreamUrl: undefined,
+    previewError: undefined
+  };
+
+  try {
+    const handle = await previewController.open(entryId, {
+      url: videoUrl,
+      platform: current.platform
+    });
+    if (!handle) return;
+    const nextIndex = entries.value.findIndex((entry) => entry.id === entryId);
+    if (nextIndex < 0 || !entries.value[nextIndex].previewOpen) {
+      void previewController.close(entryId);
+      return;
+    }
+    entries.value[nextIndex] = {
+      ...entries.value[nextIndex],
+      previewLoading: false,
+      previewStreamUrl: handle.streamUrl,
+      previewError: undefined
+    };
+  } catch (error) {
+    const nextIndex = entries.value.findIndex((entry) => entry.id === entryId);
+    if (nextIndex < 0 || !entries.value[nextIndex].previewOpen) return;
+    entries.value[nextIndex] = {
+      ...entries.value[nextIndex],
+      previewLoading: false,
+      previewStreamUrl: undefined,
+      previewError: formatPreviewError(error)
+    };
+  }
+}
+
+function onPreviewError(entryId: string) {
+  const index = entries.value.findIndex((entry) => entry.id === entryId);
+  if (index < 0) return;
+  const current = entries.value[index];
+  if (!current.previewOpen) return;
+  entries.value[index] = {
+    ...current,
+    previewError: PREVIEW_PLAYBACK_ERROR_MESSAGE
+  };
+}
+
+function clearPreviewError(entryId: string) {
+  const index = entries.value.findIndex((entry) => entry.id === entryId);
+  if (index < 0) return;
+  const current = entries.value[index];
+  if (!current.previewError) return;
+  entries.value[index] = { ...current, previewError: undefined };
 }
 
 function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
@@ -299,7 +472,15 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
         </div>
         <div class="actions">
           <n-button secondary @click="clearAll">清空</n-button>
-          <n-button type="primary" @click="extractNow">提取链接</n-button>
+          <n-button
+            :type="isExtracting ? 'default' : 'primary'"
+            :secondary="isExtracting"
+            :disabled="isExtracting"
+            :loading="isExtracting"
+            @click="extractNow"
+          >
+            {{ isExtracting ? '提取中' : '提取链接' }}
+          </n-button>
         </div>
       </div>
 
@@ -407,26 +588,88 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
                 <div v-if="entry.info.videoUrl" class="asset-line">
                   <span class="asset-url">{{ entry.info.videoUrl }}</span>
                   <div class="row-actions">
-                    <n-button size="tiny" secondary @click="copyText(entry.info.videoUrl, '已复制视频地址')">
-                      复制视频
+                    <n-button
+                      v-if="canPreviewEntry(entry)"
+                      size="tiny"
+                      secondary
+                      :loading="Boolean(entry.previewLoading)"
+                      @click="togglePreview(entry.id)"
+                    >
+                      {{ entry.previewOpen ? '收起预览' : '预览' }}
                     </n-button>
-                    <n-button size="tiny" type="primary" @click="sendDownloads([entry.info.videoUrl])">
-                      发送视频
+                    <n-button size="tiny" secondary @click="copyText(entry.info.videoUrl, '已复制地址')">
+                      复制地址
+                    </n-button>
+                    <n-button
+                      size="tiny"
+                      type="primary"
+                      :loading="isDownloading(`${entry.id}:video`)"
+                      @click="downloadAssets(entry.id, 'video', 'video', [{
+                        url: entry.info.videoUrl,
+                        filenameHint: entry.info.title,
+                        platform: entry.platform,
+                        kind: 'video'
+                      }])"
+                    >
+                      下载视频
                     </n-button>
                   </div>
                 </div>
 
+                <div v-if="entry.previewOpen && entry.info.videoUrl" class="preview-block">
+                  <div v-if="entry.previewLoading" class="state-line">正在准备预览流…</div>
+                  <video
+                    v-else-if="entry.previewStreamUrl"
+                    class="preview-player"
+                    :src="entry.previewStreamUrl"
+                    :poster="entry.info.cover"
+                    controls
+                    preload="metadata"
+                    playsinline
+                    @error="onPreviewError(entry.id)"
+                    @loadeddata="clearPreviewError(entry.id)"
+                  />
+                  <p v-if="entry.previewError" class="preview-error error-text">
+                    {{ entry.previewError }}
+                  </p>
+                </div>
+
                 <div v-if="entry.info.audioUrl" class="asset-line">
                   <span class="asset-url">{{ entry.info.audioUrl }}</span>
-                  <n-button size="tiny" secondary @click="sendDownloads([entry.info.audioUrl])">
-                    发送音频
+                  <n-button
+                    size="tiny"
+                    secondary
+                    :loading="isDownloading(`${entry.id}:audio`)"
+                    @click="downloadAssets(entry.id, 'audio', 'audio', [{
+                      url: entry.info.audioUrl,
+                      filenameHint: entry.info.title,
+                      platform: entry.platform,
+                      kind: 'audio'
+                    }])"
+                  >
+                    下载音频
                   </n-button>
                 </div>
 
                 <div v-if="entry.info.imageUrls?.length" class="asset-line">
                   <span>图片 {{ entry.info.imageUrls.length }} 张</span>
-                  <n-button size="tiny" secondary @click="sendDownloads(entry.info.imageUrls)">
-                    发送全部图片
+                  <n-button
+                    size="tiny"
+                    secondary
+                    :loading="isDownloading(`${entry.id}:images`)"
+                    @click="downloadAssets(
+                      entry.id,
+                      'images',
+                      'image',
+                      entry.info.imageUrls.map((url, idx) => ({
+                        url,
+                        filenameHint: entry.info?.title ? `${entry.info.title}_${idx + 1}` : undefined,
+                        platform: entry.platform,
+                        kind: 'image'
+                      }))
+                    )"
+                  >
+                    下载全部图片
                   </n-button>
                 </div>
 
@@ -437,10 +680,47 @@ function showFeedback(kind: 'success' | 'error' | 'info', text: string) {
                     :key="subtitle.url"
                     size="tiny"
                     secondary
-                    @click="sendDownloads([subtitle.url])"
+                    :loading="isDownloading(`${entry.id}:subtitle:${subtitle.url}`)"
+                    @click="downloadAssets(entry.id, `subtitle:${subtitle.url}`, 'subtitle', [{
+                      url: subtitle.url,
+                      filenameHint: entry.info?.title ? `${entry.info.title}_${subtitle.name}` : subtitle.name,
+                      platform: entry.platform,
+                      kind: 'subtitle'
+                    }])"
                   >
                     {{ subtitle.name }}
                   </n-button>
+                </div>
+
+                <div v-if="entry.downloaded?.length" class="downloaded-list">
+                  <div v-for="item in entry.downloaded" :key="item.slot" class="downloaded-line">
+                    <span class="tag tag-success">已下载</span>
+                    <span class="downloaded-path">
+                      {{
+                        item.files.length === 1
+                          ? item.files[0]
+                          : `已保存 ${item.files.length} 个文件至 ${item.directory}`
+                      }}
+                    </span>
+                    <div class="row-actions">
+                      <n-button
+                        v-if="item.files.length === 1 && host.openLocalFile"
+                        size="tiny"
+                        secondary
+                        @click="openDownloaded(item.files[0])"
+                      >
+                        {{ item.kind === 'video' ? '打开视频' : '打开文件' }}
+                      </n-button>
+                      <n-button
+                        v-if="host.revealLocalFile"
+                        size="tiny"
+                        secondary
+                        @click="revealDownloaded(item.files.length === 1 ? item.files[0] : item.directory)"
+                      >
+                        {{ item.files.length === 1 ? '在文件管理器中打开' : '打开目录' }}
+                      </n-button>
+                    </div>
+                  </div>
                 </div>
 
                 <p v-if="entry.info.notes" class="notes">{{ entry.info.notes }}</p>
@@ -701,6 +981,58 @@ h2 {
 
 .subtitle-line {
   flex-wrap: wrap;
+}
+
+.downloaded-list {
+  display: grid;
+  gap: 6px;
+}
+
+.preview-block {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev-2);
+}
+
+.preview-player {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+}
+
+.preview-error {
+  font-size: var(--fs-xs);
+}
+
+.downloaded-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev-2);
+}
+
+.tag-success {
+  border-color: var(--accent-line);
+  color: var(--success);
+}
+
+.downloaded-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
 }
 
 .empty-state {

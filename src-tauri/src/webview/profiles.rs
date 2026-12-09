@@ -82,10 +82,21 @@ fn build_douyin_video_script(nonce: &str) -> String {
     }} catch (_) {{}}
   }}
 
+  function isProbeMediaUrl(url) {{
+    const lower = url.toLowerCase();
+    return (
+      lower.includes("douyinstatic.com")
+      || lower.includes("/obj/douyin-pc-web/")
+      || lower.includes("uuu_265")
+      || lower.includes("uuu_264")
+    );
+  }}
+
   function validHttpUrl(value) {{
     if (typeof value !== "string") return null;
     const trimmed = value.trim();
     if (!/^https?:\/\//i.test(trimmed)) return null;
+    if (isProbeMediaUrl(trimmed)) return null;
     return trimmed;
   }}
 
@@ -259,4 +270,16 @@ fn build_douyin_video_script(nonce: &str) -> String {
   setInterval(pollDom, 350);
 }})();"##
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn douyin_script_filters_hevc_probe_placeholder_videos() {
+        let script = WebviewExtractProfile::DouyinVideo.build_extraction_script("nonce-test");
+        assert!(script.contains("douyinstatic.com"));
+        assert!(script.contains("uuu_265"));
+    }
 }

@@ -117,7 +117,11 @@ impl ExternalWebviewRuntime {
         let session_dir = self.session_directory(partition);
         ensure_directory(&session_dir)?;
 
-        let label = format!("wv-session-{}-{}", partition.as_str(), Uuid::new_v4().simple());
+        let label = format!(
+            "wv-session-{}-{}",
+            partition.as_str(),
+            Uuid::new_v4().simple()
+        );
         let title = request
             .title
             .as_deref()
@@ -129,23 +133,24 @@ impl ExternalWebviewRuntime {
         let initial_load_done = Arc::new(AtomicBool::new(false));
         let initial_load_flag = initial_load_done.clone();
 
-        let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(entry_url.clone()))
-            .title(&title)
-            .inner_size(1080.0, 760.0)
-            .center()
-            .visible(true)
-            .data_directory(session_dir)
-            .on_navigation(move |url| validate_navigation_url(partition, url))
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .on_page_load(move |_window, payload| {
-                if matches!(payload.event(), PageLoadEvent::Finished) {
-                    initial_load_flag.store(true, Ordering::SeqCst);
-                }
-            })
-            .build()
-            .map_err(|error| {
-                WebviewError::new("WEBVIEW_OPEN_FAILED", format!("无法打开登录窗口：{error}"))
-            })?;
+        let window =
+            WebviewWindowBuilder::new(app, &label, WebviewUrl::External(entry_url.clone()))
+                .title(&title)
+                .inner_size(1080.0, 760.0)
+                .center()
+                .visible(true)
+                .data_directory(session_dir)
+                .on_navigation(move |url| validate_navigation_url(partition, url))
+                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_page_load(move |_window, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished) {
+                        initial_load_flag.store(true, Ordering::SeqCst);
+                    }
+                })
+                .build()
+                .map_err(|error| {
+                    WebviewError::new("WEBVIEW_OPEN_FAILED", format!("无法打开登录窗口：{error}"))
+                })?;
 
         let mut before_cookies = snapshot_cookies_async(window.clone(), entry_url.clone()).await;
         let mut baseline_settled = !before_cookies.is_empty();
@@ -155,7 +160,10 @@ impl ExternalWebviewRuntime {
         let close_tx = Arc::new(StdMutex::new(Some(close_tx)));
         let close_tx_event = close_tx.clone();
         window.on_window_event(move |event| {
-            if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+            if matches!(
+                event,
+                WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+            ) {
                 if let Some(tx) = close_tx_event
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -241,7 +249,11 @@ impl ExternalWebviewRuntime {
 
         let nonce = Uuid::new_v4().simple().to_string();
         let script = request.profile.build_extraction_script(&nonce);
-        let label = format!("wv-extract-{}-{}", partition.as_str(), Uuid::new_v4().simple());
+        let label = format!(
+            "wv-extract-{}-{}",
+            partition.as_str(),
+            Uuid::new_v4().simple()
+        );
 
         let (result_tx, result_rx) = oneshot::channel::<WebviewExtractResult>();
         let result_tx = Arc::new(StdMutex::new(Some(result_tx)));

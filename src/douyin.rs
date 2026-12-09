@@ -370,9 +370,7 @@ mod tests {
     fn rejects_non_digit_or_empty_modal_id() {
         assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=").is_none());
         assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=abc").is_none());
-        assert!(
-            extract_video_id("https://www.douyin.com/jingxuan?modal_id=123/../456").is_none()
-        );
+        assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=123/../456").is_none());
     }
 
     #[test]

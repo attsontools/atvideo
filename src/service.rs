@@ -1,8 +1,13 @@
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use crate::{bilibili, douyin, xhs, youtube, ServiceError};
+use crate::{
+    bilibili, douyin, download, xhs, youtube, DownloadError, DownloadMediaItem,
+    DownloadMediaRequest, ServiceError,
+};
 
 #[derive(Clone)]
 pub struct VideoService {
@@ -81,6 +86,23 @@ impl VideoService {
                     .await?,
                 )
             }
+            "video.media.download" => {
+                let params: DownloadServiceParams = decode_params(params)?;
+                let trimmed_dir = params.directory.trim();
+                let directory = PathBuf::from(trimmed_dir);
+                if trimmed_dir.is_empty() || !directory.is_absolute() {
+                    return Err(invalid_params());
+                }
+                let result = download::download_files(
+                    &directory,
+                    DownloadMediaRequest {
+                        items: params.items,
+                    },
+                )
+                .await
+                .map_err(ServiceError::from)?;
+                serialize_result(result)
+            }
             _ => Err(ServiceError::new(
                 "VIDEO_SERVICE_METHOD_NOT_FOUND",
                 "video service method is not available",
@@ -100,6 +122,19 @@ struct UrlParams {
 struct YoutubeParams {
     url: String,
     proxy: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DownloadServiceParams {
+    directory: String,
+    items: Vec<DownloadMediaItem>,
+}
+
+impl From<DownloadError> for ServiceError {
+    fn from(error: DownloadError) -> Self {
+        ServiceError::from_parts(error.code, error.message, error.retryable)
+    }
 }
 
 fn decode_params<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, ServiceError> {
@@ -188,5 +223,47 @@ mod tests {
         assert!(validate_proxy("http://127.0.0.1:7890").is_ok());
         assert!(validate_proxy("ftp://127.0.0.1").is_err());
         assert!(validate_proxy("http://user:secret@127.0.0.1").is_err());
+    }
+
+    #[tokio::test]
+    async fn video_media_download_rejects_relative_dir_and_preserves_download_error_codes() {
+        let service = super::VideoService::default();
+
+        let rel_err = service
+            .request(
+                "video.media.download",
+                serde_json::json!({
+                    "directory": "relative/downloads",
+                    "items": [{ "url": "https://v26-web.douyinvod.com/demo.mp4" }]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(rel_err.code.as_ref(), "VIDEO_SERVICE_INVALID_PARAMS");
+
+        let extra_err = service
+            .request(
+                "video.media.download",
+                serde_json::json!({
+                    "directory": "/tmp",
+                    "items": [{ "url": "https://v26-web.douyinvod.com/demo.mp4" }],
+                    "unexpected": true
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(extra_err.code.as_ref(), "VIDEO_SERVICE_INVALID_PARAMS");
+
+        let ssrf_err = service
+            .request(
+                "video.media.download",
+                serde_json::json!({
+                    "directory": std::env::temp_dir().to_string_lossy(),
+                    "items": [{ "url": "http://169.254.169.254/latest/meta-data/" }]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(ssrf_err.code.as_ref(), "DOWNLOAD_TARGET_DENIED");
     }
 }

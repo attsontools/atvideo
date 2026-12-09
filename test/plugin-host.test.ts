@@ -44,6 +44,7 @@ describe('plugin video host', () => {
     await expect(host.openExternal('https://example.com/watch')).resolves.toBeUndefined();
     await expect(host.sendToAria2(['https://example.com/video.mp4']))
       .resolves.toEqual({ activationId: 'activation-1' });
+    expect(host.canSendToAria2).toBe(false);
 
     expect(call).toHaveBeenNthCalledWith(1, 'host.video.extract', {
       method: 'video.xhs.extract',
@@ -110,5 +111,217 @@ describe('plugin video host', () => {
     await expect(host.copyText('abc')).rejects.toBeInstanceOf(Error);
     await expect(host.openExternal('https://example.com')).rejects.toBeInstanceOf(Error);
     await expect(host.sendToAria2(['https://example.com/video.mp4'])).rejects.toBeInstanceOf(Error);
+  });
+
+  it('forwards local media download, open, and reveal to host.video APIs and normalizes legacy host errors', async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'host.video.extract') {
+        expect(params).toEqual({
+          method: 'video.media.download',
+          params: {
+            items: [
+              {
+                url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+                filenameHint: 'demo',
+                platform: 'douyin',
+                kind: 'video'
+              }
+            ]
+          }
+        });
+        return {
+          directory: '/home/attson/Downloads',
+          files: ['/home/attson/Downloads/demo.mp4']
+        };
+      }
+      if (method === 'host.video.openDownloadedFile') {
+        expect(params).toEqual({ path: '/home/attson/Downloads/demo.mp4' });
+        return { opened: true };
+      }
+      if (method === 'host.video.revealDownloadedFile') {
+        expect(params).toEqual({ path: '/home/attson/Downloads/demo.mp4' });
+        return { revealed: true };
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    const host = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call,
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+    await host.initialize(() => undefined);
+
+    await expect(host.downloadLocal!({
+      items: [
+        {
+          url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+          filenameHint: 'demo',
+          platform: 'douyin',
+          kind: 'video'
+        }
+      ]
+    })).resolves.toEqual({
+      directory: '/home/attson/Downloads',
+      files: ['/home/attson/Downloads/demo.mp4']
+    });
+    await expect(host.openLocalFile!('/home/attson/Downloads/demo.mp4')).resolves.toBeUndefined();
+    await expect(host.revealLocalFile!('/home/attson/Downloads/demo.mp4')).resolves.toBeUndefined();
+
+    for (const legacyCode of [
+      'HOST_VIDEO_METHOD_DENIED',
+      'NATIVE_SERVICE_METHOD_NOT_FOUND',
+      'HOST_METHOD_NOT_FOUND',
+      'VIDEO_SERVICE_METHOD_NOT_FOUND'
+    ]) {
+      const legacyHost = createPluginHost(async () => ({
+        handshake: async () => ({ theme: 'dark' as const, capabilities }),
+        call: async () => {
+          throw { code: legacyCode, message: 'not supported' };
+        },
+        onThemeChange: () => () => undefined,
+        close: () => undefined
+      }));
+      await legacyHost.initialize(() => undefined);
+      await expect(legacyHost.downloadLocal!({
+        items: [{ url: 'https://v95-aw-web.douyinvod.com/clip.mp4' }]
+      })).rejects.toMatchObject({ code: 'VIDEO_LOCAL_DOWNLOAD_UNSUPPORTED' });
+    }
+  });
+
+  it('forwards preview stream create/release to host.video APIs and normalizes legacy host errors', async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'host.video.createPreviewStream') {
+        expect(params).toEqual({
+          url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+          platform: 'douyin'
+        });
+        return {
+          streamId: 'stream-1',
+          streamUrl: 'http://127.0.0.1:1234/s/t/__host_streams/stream-1'
+        };
+      }
+      if (method === 'host.video.releasePreviewStream') {
+        expect(params).toEqual({ streamId: 'stream-1' });
+        return { released: true };
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    const host = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call,
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+    await host.initialize(() => undefined);
+
+    expect(host.preview).toBeDefined();
+    await expect(host.preview!.createStream({
+      url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+      platform: 'douyin'
+    })).resolves.toEqual({
+      streamId: 'stream-1',
+      streamUrl: 'http://127.0.0.1:1234/s/t/__host_streams/stream-1'
+    });
+    await expect(host.preview!.releaseStream('stream-1')).resolves.toBeUndefined();
+
+    const legacyHost = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call: async () => {
+        throw { code: 'HOST_METHOD_NOT_FOUND', message: 'Host API method was not found' };
+      },
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+    await legacyHost.initialize(() => undefined);
+    await expect(legacyHost.preview!.createStream({
+      url: 'https://v95-aw-web.douyinvod.com/clip.mp4'
+    })).rejects.toMatchObject({
+      code: 'VIDEO_PREVIEW_UNSUPPORTED',
+      message: '当前宿主版本暂不支持应用内视频预览'
+    });
+    await expect(legacyHost.preview!.releaseStream('stream-1')).resolves.toBeUndefined();
+  });
+
+  it('forwards controlled external webview calls to host.video APIs and normalizes legacy host errors', async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'host.video.webviewOpenSession') {
+        expect(params).toEqual({
+          partition: 'douyin',
+          url: 'https://www.douyin.com/',
+          title: '登录抖音',
+          expectedCookies: ['sessionid', 'sessionid_ss']
+        });
+        return { status: 'authenticated' };
+      }
+      if (method === 'host.video.webviewExtractMedia') {
+        expect(params).toEqual({
+          partition: 'douyin',
+          url: 'https://www.douyin.com/video/7710637619499093258',
+          profile: 'douyin-video',
+          timeoutMs: 15000
+        });
+        return {
+          status: 'ok',
+          title: '测试标题',
+          mediaUrl: 'https://v26-web.douyinvod.com/video/test.mp4'
+        };
+      }
+      if (method === 'host.video.webviewClearSession') {
+        expect(params).toEqual({ partition: 'douyin' });
+        return { cleared: true };
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    const host = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call,
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+    await host.initialize(() => undefined);
+
+    expect(host.webview).toBeDefined();
+    await expect(host.webview!.openSession({
+      partition: 'douyin',
+      url: 'https://www.douyin.com/',
+      title: '登录抖音',
+      expectedCookies: ['sessionid', 'sessionid_ss']
+    })).resolves.toEqual({ status: 'authenticated' });
+    await expect(host.webview!.extractMedia({
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/7710637619499093258',
+      profile: 'douyin-video',
+      timeoutMs: 15000
+    })).resolves.toEqual({
+      status: 'ok',
+      title: '测试标题',
+      mediaUrl: 'https://v26-web.douyinvod.com/video/test.mp4'
+    });
+    await expect(host.webview!.clearSession('douyin')).resolves.toBeUndefined();
+
+    const legacyHost = createPluginHost(async () => ({
+      handshake: async () => ({ theme: 'dark' as const, capabilities }),
+      call: async () => {
+        throw { code: 'HOST_METHOD_NOT_FOUND', message: 'Host API method was not found' };
+      },
+      onThemeChange: () => () => undefined,
+      close: () => undefined
+    }));
+    await legacyHost.initialize(() => undefined);
+    for (const action of [
+      () => legacyHost.webview!.openSession({ partition: 'douyin', url: 'https://www.douyin.com/' }),
+      () => legacyHost.webview!.extractMedia({
+        partition: 'douyin',
+        url: 'https://www.douyin.com/video/1',
+        profile: 'douyin-video'
+      }),
+      () => legacyHost.webview!.clearSession('douyin')
+    ]) {
+      await expect(action()).rejects.toMatchObject({
+        code: 'WEBVIEW_UNSUPPORTED',
+        message: '当前宿主版本暂不支持内置抖音登录，请升级 AT Tool'
+      });
+    }
   });
 });

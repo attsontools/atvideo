@@ -2,7 +2,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 import { normalizeHostError } from './errors';
-import type { ThemeName, VideoHost, VideoServiceMethod } from './host';
+import type {
+  LocalDownloadRequest,
+  LocalDownloadResult,
+  PreviewStreamHandle,
+  PreviewStreamRequest,
+  ThemeName,
+  VideoHost,
+  VideoServiceMethod
+} from './host';
 import type {
   WebviewExtractRequest,
   WebviewExtractResult,
@@ -26,6 +34,16 @@ export function createStandaloneHost(
   return {
     mode: 'standalone',
     canSendToAria2: false,
+    preview: {
+      async createStream(request: PreviewStreamRequest): Promise<PreviewStreamHandle> {
+        return await runHostCall(
+          () => dependencies.invoke('create_preview_stream', { request })
+        ) as PreviewStreamHandle;
+      },
+      async releaseStream(streamId: string): Promise<void> {
+        await runHostCall(() => dependencies.invoke('release_preview_stream', { streamId }));
+      }
+    },
     webview: {
       async openSession(request: WebviewSessionOpenRequest): Promise<WebviewSessionOpenResult> {
         return await runHostCall(
@@ -60,6 +78,17 @@ export function createStandaloneHost(
     },
     async sendToAria2() {
       throw new Error('VIDEO_ARIA2_HOST_REQUIRED');
+    },
+    async downloadLocal(request: LocalDownloadRequest): Promise<LocalDownloadResult> {
+      return await runHostCall(
+        () => dependencies.invoke('download_media_files', { request })
+      ) as LocalDownloadResult;
+    },
+    async openLocalFile(path: string): Promise<void> {
+      await runHostCall(() => dependencies.invoke('open_downloaded_file', { path }));
+    },
+    async revealLocalFile(path: string): Promise<void> {
+      await runHostCall(() => dependencies.invoke('reveal_downloaded_file', { path }));
     },
     dispose() {}
   };

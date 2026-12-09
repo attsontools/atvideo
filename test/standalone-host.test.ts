@@ -32,6 +32,7 @@ describe('standalone video host', () => {
     await host.openExternal('https://example.com/watch');
 
     expect(host.canSendToAria2).toBe(false);
+    expect(host.preview).toBeDefined();
     expect(themes).toEqual(['light']);
     expect(copyText).toHaveBeenCalledWith('copied');
     expect(openExternal).toHaveBeenCalledWith('https://example.com/watch');
@@ -162,6 +163,159 @@ describe('standalone video host', () => {
     })).rejects.toMatchObject({
       message: '目标主机不在允许的白名单范围内',
       code: 'WEBVIEW_HOST_NOT_ALLOWED'
+    });
+  });
+
+  it('forwards local downloads to download_media_files and normalizes download errors', async () => {
+    const invoke = vi.fn(async (command: string, args?: unknown) => {
+      expect(command).toBe('download_media_files');
+      expect(args).toEqual({
+        request: {
+          items: [
+            {
+              url: 'https://v26-web.douyinvod.com/demo.mp4',
+              filenameHint: '第387集',
+              platform: 'douyin',
+              kind: 'video'
+            }
+          ]
+        }
+      });
+      return {
+        directory: '/home/attson/Downloads',
+        files: ['/home/attson/Downloads/第387集.mp4']
+      };
+    });
+    const host = createStandaloneHost({
+      invoke,
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    expect(host.downloadLocal).toBeDefined();
+    await expect(host.downloadLocal!({
+      items: [
+        {
+          url: 'https://v26-web.douyinvod.com/demo.mp4',
+          filenameHint: '第387集',
+          platform: 'douyin',
+          kind: 'video'
+        }
+      ]
+    })).resolves.toEqual({
+      directory: '/home/attson/Downloads',
+      files: ['/home/attson/Downloads/第387集.mp4']
+    });
+
+    const failingHost = createStandaloneHost({
+      invoke: vi.fn(async () => {
+        throw { code: 'DOWNLOAD_HTTP_FAILED', message: '下载失败：HTTP 403', retryable: false };
+      }),
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+    await expect(failingHost.downloadLocal!({
+      items: [{ url: 'https://v26-web.douyinvod.com/demo.mp4' }]
+    })).rejects.toMatchObject({
+      code: 'DOWNLOAD_HTTP_FAILED',
+      message: '下载失败：HTTP 403'
+    });
+  });
+
+  it('forwards local file open and file manager reveal commands and normalizes errors', async () => {
+    const invoke = vi.fn(async (command: string, args?: unknown) => {
+      if (command === 'open_downloaded_file') {
+        expect(args).toEqual({ path: '/home/attson/Downloads/demo.mp4' });
+        return null;
+      }
+      if (command === 'reveal_downloaded_file') {
+        expect(args).toEqual({ path: '/home/attson/Downloads/demo.mp4' });
+        return null;
+      }
+      throw { code: 'DOWNLOAD_PATH_OUTSIDE_DIR', message: '仅允许打开下载目录内的文件' };
+    });
+    const host = createStandaloneHost({
+      invoke,
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    await expect(host.openLocalFile!('/home/attson/Downloads/demo.mp4')).resolves.toBeUndefined();
+    await expect(host.revealLocalFile!('/home/attson/Downloads/demo.mp4')).resolves.toBeUndefined();
+
+    const failingHost = createStandaloneHost({
+      invoke: vi.fn(async () => {
+        throw { code: 'DOWNLOAD_PATH_OUTSIDE_DIR', message: '仅允许打开下载目录内的文件' };
+      }),
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+    await expect(failingHost.openLocalFile!('/etc/passwd')).rejects.toMatchObject({
+      code: 'DOWNLOAD_PATH_OUTSIDE_DIR',
+      message: '仅允许打开下载目录内的文件'
+    });
+  });
+
+  it('forwards preview stream create and release commands and normalizes errors', async () => {
+    const invoke = vi.fn(async (command: string, args?: unknown) => {
+      if (command === 'create_preview_stream') {
+        expect(args).toEqual({
+          request: {
+            url: 'https://v95-aw-web.douyinvod.com/demo.mp4',
+            platform: 'douyin'
+          }
+        });
+        return {
+          streamId: '11111111-1111-4111-8111-111111111111',
+          streamUrl: 'http://127.0.0.1:45678/stream/11111111-1111-4111-8111-111111111111'
+        };
+      }
+      if (command === 'release_preview_stream') {
+        expect(args).toEqual({ streamId: '11111111-1111-4111-8111-111111111111' });
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+
+    const host = createStandaloneHost({
+      invoke,
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    const handle = await host.preview!.createStream({
+      url: 'https://v95-aw-web.douyinvod.com/demo.mp4',
+      platform: 'douyin'
+    });
+    expect(handle.streamUrl).toBe(
+      'http://127.0.0.1:45678/stream/11111111-1111-4111-8111-111111111111'
+    );
+    await expect(host.preview!.releaseStream(handle.streamId)).resolves.toBeUndefined();
+
+    const failingHost = createStandaloneHost({
+      invoke: vi.fn(async () => {
+        throw {
+          code: 'PREVIEW_TARGET_DENIED',
+          message: '不允许访问私有、环回或元数据 IP 地址',
+          retryable: false
+        };
+      }),
+      storage: { getItem: () => null },
+      copyText: async () => undefined,
+      openExternal: async () => undefined
+    });
+
+    await expect(failingHost.preview!.createStream({
+      url: 'https://127.0.0.1/secret.mp4',
+      platform: 'douyin'
+    })).rejects.toMatchObject({
+      code: 'PREVIEW_TARGET_DENIED',
+      message: '不允许访问私有、环回或元数据 IP 地址'
     });
   });
 });
