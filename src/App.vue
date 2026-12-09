@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { darkTheme, NButton, NConfigProvider } from 'naive-ui';
 
 import VideoTool from './components/VideoTool.vue';
+import { readableError } from './frontend/errors';
 import type { ThemeName, VideoHost } from './frontend/host';
 
 const props = defineProps<{ host: VideoHost }>();
@@ -27,7 +28,7 @@ async function connect() {
     state.value = 'ready';
   } catch (error) {
     state.value = 'error';
-    errorMessage.value = error instanceof Error ? error.message : String(error);
+    errorMessage.value = readableError(error);
   }
 }
 

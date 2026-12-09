@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 use std::time::Duration;
+use url::Url;
 
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1";
@@ -71,9 +72,8 @@ pub async fn extract_video(url: &str) -> Result<DouyinVideoInfo, String> {
 }
 
 fn canonicalize_url(url: &str) -> String {
-    video_id_re()
-        .captures(url)
-        .map(|captures| format!("https://www.douyin.com/video/{}", &captures[1]))
+    extract_video_id(url)
+        .map(|id| format!("https://www.douyin.com/video/{id}"))
         .unwrap_or_else(|| url.to_string())
 }
 
@@ -96,6 +96,17 @@ fn video_id_re() -> &'static Regex {
 }
 
 pub fn extract_video_id(url: &str) -> Option<String> {
+    if let Ok(parsed) = Url::parse(url) {
+        if let Some(cap) = video_id_re().captures(parsed.path()) {
+            return Some(cap[1].to_string());
+        }
+        if let Some((_, value)) = parsed.query_pairs().find(|(key, _)| key == "modal_id") {
+            if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Some(value.into_owned());
+            }
+        }
+        return None;
+    }
     video_id_re().captures(url).map(|cap| cap[1].to_string())
 }
 
@@ -329,6 +340,45 @@ mod tests {
     #[test]
     fn returns_none_when_no_video_id_present() {
         assert!(extract_video_id("https://www.douyin.com/user/xxx").is_none());
+    }
+
+    #[test]
+    fn extracts_video_id_from_modal_id_query_param() {
+        assert_eq!(
+            extract_video_id("https://www.douyin.com/jingxuan?modal_id=7710637619499093258"),
+            Some("7710637619499093258".to_string())
+        );
+        assert_eq!(
+            extract_video_id(
+                "https://www.douyin.com/user/MS4wLjAB?from_tab=main&modal_id=7710637619499093258#hash"
+            ),
+            Some("7710637619499093258".to_string())
+        );
+    }
+
+    #[test]
+    fn prefers_video_path_id_over_modal_id_when_both_present() {
+        assert_eq!(
+            extract_video_id(
+                "https://www.douyin.com/video/7650383172730932515?modal_id=7710637619499093258"
+            ),
+            Some("7650383172730932515".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_non_digit_or_empty_modal_id() {
+        assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=").is_none());
+        assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=abc").is_none());
+        assert!(extract_video_id("https://www.douyin.com/jingxuan?modal_id=123/../456").is_none());
+    }
+
+    #[test]
+    fn canonicalizes_modal_id_url_to_standard_video_page() {
+        assert_eq!(
+            canonicalize_url("https://www.douyin.com/jingxuan?modal_id=7710637619499093258"),
+            "https://www.douyin.com/video/7710637619499093258"
+        );
     }
 
     #[test]

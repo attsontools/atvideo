@@ -1,7 +1,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
-import type { ThemeName, VideoHost, VideoServiceMethod } from './host';
+import { normalizeHostError } from './errors';
+import type {
+  LocalDownloadRequest,
+  LocalDownloadResult,
+  PreviewStreamHandle,
+  PreviewStreamRequest,
+  ThemeName,
+  VideoHost,
+  VideoServiceMethod
+} from './host';
+import type {
+  WebviewExtractRequest,
+  WebviewExtractResult,
+  WebviewPartition,
+  WebviewSessionOpenRequest,
+  WebviewSessionOpenResult
+} from './webview';
 
 const STORAGE_KEY = 'atvideo.standalone.theme';
 
@@ -18,8 +34,33 @@ export function createStandaloneHost(
   return {
     mode: 'standalone',
     canSendToAria2: false,
+    preview: {
+      async createStream(request: PreviewStreamRequest): Promise<PreviewStreamHandle> {
+        return await runHostCall(
+          () => dependencies.invoke('create_preview_stream', { request })
+        ) as PreviewStreamHandle;
+      },
+      async releaseStream(streamId: string): Promise<void> {
+        await runHostCall(() => dependencies.invoke('release_preview_stream', { streamId }));
+      }
+    },
+    webview: {
+      async openSession(request: WebviewSessionOpenRequest): Promise<WebviewSessionOpenResult> {
+        return await runHostCall(
+          () => dependencies.invoke('webview_open_session', { request })
+        ) as WebviewSessionOpenResult;
+      },
+      async extractMedia(request: WebviewExtractRequest): Promise<WebviewExtractResult> {
+        return await runHostCall(
+          () => dependencies.invoke('webview_extract_media', { request })
+        ) as WebviewExtractResult;
+      },
+      async clearSession(partition: WebviewPartition): Promise<void> {
+        await runHostCall(() => dependencies.invoke('webview_clear_session', { partition }));
+      }
+    },
     async initialize(onTheme) {
-      await dependencies.invoke('connect_video_service');
+      await runHostCall(() => dependencies.invoke('connect_video_service'));
       const theme: ThemeName = dependencies.storage.getItem(STORAGE_KEY) === 'light'
         ? 'light'
         : 'dark';
@@ -27,19 +68,38 @@ export function createStandaloneHost(
       return theme;
     },
     async request<T>(method: VideoServiceMethod, params: Record<string, unknown>): Promise<T> {
-      return await dependencies.invoke('video_service_request', { method, params }) as T;
+      return await runHostCall(() => dependencies.invoke('video_service_request', { method, params })) as T;
     },
     async copyText(text) {
-      await dependencies.copyText(text);
+      await runHostCall(() => dependencies.copyText(text));
     },
     async openExternal(url) {
-      await dependencies.openExternal(url);
+      await runHostCall(() => dependencies.openExternal(url));
     },
     async sendToAria2() {
       throw new Error('VIDEO_ARIA2_HOST_REQUIRED');
     },
+    async downloadLocal(request: LocalDownloadRequest): Promise<LocalDownloadResult> {
+      return await runHostCall(
+        () => dependencies.invoke('download_media_files', { request })
+      ) as LocalDownloadResult;
+    },
+    async openLocalFile(path: string): Promise<void> {
+      await runHostCall(() => dependencies.invoke('open_downloaded_file', { path }));
+    },
+    async revealLocalFile(path: string): Promise<void> {
+      await runHostCall(() => dependencies.invoke('reveal_downloaded_file', { path }));
+    },
     dispose() {}
   };
+}
+
+async function runHostCall<T>(action: () => Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    throw normalizeHostError(error);
+  }
 }
 
 function browserDependencies(): StandaloneDependencies {

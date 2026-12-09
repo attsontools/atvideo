@@ -1,4 +1,6 @@
-export type VideoPlatform = 'douyin' | 'xhs' | 'bilibili' | 'youtube';
+import type { VideoPlatform } from './host';
+
+export type { VideoPlatform };
 
 export interface VideoLink {
   platform: VideoPlatform;

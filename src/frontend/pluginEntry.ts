@@ -4,5 +4,5 @@ import { createPluginHost } from './pluginHost';
 
 export const host = createPluginHost((appId) => connectPlugin(appId, {
   apiVersion: NATIVE_SERVICE_HOST_API_VERSION,
-  timeoutMs: 120_000
+  timeoutMs: 610_000
 }));

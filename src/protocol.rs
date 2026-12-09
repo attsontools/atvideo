@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,7 +55,7 @@ pub enum ServiceHandshake {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceError {
-    pub code: &'static str,
+    pub code: Cow<'static, str>,
     pub message: String,
     pub retryable: bool,
 }
@@ -61,9 +63,21 @@ pub struct ServiceError {
 impl ServiceError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: Cow::Borrowed(code),
             message: message.into(),
             retryable: false,
+        }
+    }
+
+    pub fn from_parts(
+        code: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
         }
     }
 }
@@ -87,7 +101,7 @@ pub struct ErrorEnvelope {
 impl From<ServiceError> for ErrorEnvelope {
     fn from(error: ServiceError) -> Self {
         Self {
-            code: error.code.into(),
+            code: error.code.into_owned(),
             message: error.message,
             retryable: error.retryable,
         }
